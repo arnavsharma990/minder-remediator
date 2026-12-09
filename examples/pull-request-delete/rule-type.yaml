@@ -1,0 +1,38 @@
+version: v1
+type: rule-type
+name: remove_deprecated_workflows
+display_name: Remove deprecated workflows
+description: Deletes workflow files from a deprecated directory.
+def:
+  in_entity: repository
+  ingest:
+    type: rest
+    rest:
+      endpoint: '/repos/{{.Entity.Owner}}/{{.Entity.Name}}'
+      parse: json
+  eval:
+    type: rego
+    rego:
+      type: deny-by-default
+      def: |
+        package minder
+
+        import rego.v1
+
+        default allow := false
+
+        allow if {
+          input.ingested.private == false
+        }
+  remediate:
+    type: pull_request
+    pull_request:
+      title: Remove deprecated workflows
+      body: |
+        These workflow files are no longer supported and are removed by
+        the repository policy.
+      method: minder.delete
+      params:
+        patterns:
+          - type: glob
+            pattern: .github/workflows/deprecated/*

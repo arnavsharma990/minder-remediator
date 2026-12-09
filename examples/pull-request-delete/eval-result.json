@@ -1,0 +1,7 @@
+{
+  "output": {
+    "files": [
+      ".github/workflows/deprecated/legacy.yaml"
+    ]
+  }
+}

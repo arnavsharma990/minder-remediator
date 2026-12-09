@@ -1,0 +1,11 @@
+version: v1
+type: profile
+name: security-policy-profile
+context:
+  provider: github
+remediate: "on"
+repository:
+  - type: require_security_policy
+    name: require_security_policy
+    def: {}
+    params: {}

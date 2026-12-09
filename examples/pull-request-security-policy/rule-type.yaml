@@ -1,0 +1,41 @@
+version: v1
+type: rule-type
+name: require_security_policy
+display_name: Require a security policy
+description: Ensures the repository has a SECURITY.md file.
+def:
+  in_entity: repository
+  ingest:
+    type: rest
+    rest:
+      endpoint: '/repos/{{.Entity.Owner}}/{{.Entity.Name}}'
+      parse: json
+  eval:
+    type: rego
+    rego:
+      type: deny-by-default
+      def: |
+        package minder
+
+        import rego.v1
+
+        default allow := false
+
+        allow if {
+          input.ingested.private == false
+        }
+  remediate:
+    type: pull_request
+    pull_request:
+      title: Add a security policy
+      body: |
+        This pull request adds a SECURITY.md file so users know how to
+        report vulnerabilities responsibly.
+      method: minder.content
+      contents:
+        - path: SECURITY.md
+          action: replace
+          content: |
+            # Security Policy
+
+            Please report vulnerabilities to security@example.com.

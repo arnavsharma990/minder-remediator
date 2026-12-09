@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright 2026 The minder-remediator Authors
+# SPDX-License-Identifier: Apache-2.0
+
+bin/
+dist/
+*.test
+*.out
+coverage.*
+.DS_Store
+.env

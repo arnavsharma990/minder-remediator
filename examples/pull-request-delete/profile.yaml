@@ -1,0 +1,11 @@
+version: v1
+type: profile
+name: deprecated-workflow-profile
+context:
+  provider: github
+remediate: "on"
+repository:
+  - type: remove_deprecated_workflows
+    name: remove_deprecated_workflows
+    def: {}
+    params: {}
