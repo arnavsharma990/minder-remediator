@@ -9,6 +9,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/arnavsharma990/minder-remediator/internal/engine"
+	"github.com/arnavsharma990/minder-remediator/internal/input"
+	"github.com/arnavsharma990/minder-remediator/pkg/remediate"
 )
 
 func newApplyCommand() *cobra.Command {
@@ -18,19 +22,39 @@ func newApplyCommand() *cobra.Command {
 		Short: "Render a remediation plan and apply it with your credentials",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			loaded, err := opts.load()
-			if err != nil {
-				return err
-			}
-			eng, err := opts.buildEngine(loaded, true)
-			if err != nil {
-				return err
+			var (
+				plan remediate.Plan
+				eng  *remediate.Engine
+				err  error
+			)
+
+			if opts.planPath != "" {
+				plan, err = input.LoadPlan(opts.planPath)
+				if err != nil {
+					return err
+				}
+				if opts.format != "text" && opts.format != "json" {
+					return fmt.Errorf("unsupported --format %q (use text or json)", opts.format)
+				}
+				eng, err = engine.BuildApplier(plan, opts.applyOptions())
+				if err != nil {
+					return err
+				}
+			} else {
+				loaded, loadErr := opts.load()
+				if loadErr != nil {
+					return loadErr
+				}
+				eng, err = opts.buildEngine(loaded, true)
+				if err != nil {
+					return err
+				}
+				plan, err = eng.Plan(cmd.Context(), loaded.input)
+				if err != nil {
+					return err
+				}
 			}
 
-			plan, err := eng.Plan(cmd.Context(), loaded.input)
-			if err != nil {
-				return err
-			}
 			if plan.Empty() {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No remediation actions to apply.")
 				return nil

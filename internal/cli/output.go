@@ -36,6 +36,8 @@ func printPlan(w io.Writer, plan remediate.Plan, format string) error {
 			writeRESTAction(w, action.REST)
 		case remediate.KindPullRequest:
 			writePRAction(w, action.PullRequest)
+		case remediate.KindBranchProtection:
+			writeBranchProtectionAction(w, action.BranchProtection)
 		case remediate.KindNoop:
 			_, _ = fmt.Fprintln(w, "   do nothing")
 		}
@@ -98,6 +100,16 @@ func writePRAction(w io.Writer, action *remediate.PRAction) {
 	}
 }
 
+func writeBranchProtectionAction(w io.Writer, action *remediate.BranchProtectionAction) {
+	if action == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "   Repository: %s/%s\n", action.Owner, action.Repo)
+	_, _ = fmt.Fprintf(w, "   Branch:     %s\n", action.Branch)
+	_, _ = fmt.Fprintln(w, "   Merge patch (applied to current protection):")
+	_, _ = fmt.Fprintln(w, indent(action.Patch, "     "))
+}
+
 func printResults(w io.Writer, results []remediate.Result, format string) error {
 	if format == "json" {
 		return writeJSON(w, results)
@@ -117,12 +129,13 @@ func printResults(w io.Writer, results []remediate.Result, format string) error 
 }
 
 func writeJSON(w io.Writer, value any) error {
-	encoded, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value); err != nil {
 		return fmt.Errorf("cannot encode output: %w", err)
 	}
-	_, err = fmt.Fprintln(w, string(encoded))
-	return err
+	return nil
 }
 
 func indent(text, prefix string) string {

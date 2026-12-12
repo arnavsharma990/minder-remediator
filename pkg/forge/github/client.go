@@ -88,6 +88,30 @@ func (c *Client) CreatePullRequest(
 	}, nil
 }
 
+// GetBranchProtection returns the current protection settings for a branch.
+// A 404 means the branch is not protected (or does not exist); callers should
+// distinguish with a follow-up update if needed.
+func (c *Client) GetBranchProtection(
+	ctx context.Context,
+	owner, repo, branch string,
+) (*gogithub.Protection, error) {
+	protection, _, err := c.gh.Repositories.GetBranchProtection(ctx, owner, repo, branch)
+	if err != nil {
+		return nil, err
+	}
+	return protection, nil
+}
+
+// UpdateBranchProtection replaces a branch's protection settings.
+func (c *Client) UpdateBranchProtection(
+	ctx context.Context,
+	owner, repo, branch string,
+	request *gogithub.ProtectionRequest,
+) error {
+	_, _, err := c.gh.Repositories.UpdateBranchProtection(ctx, owner, repo, branch, request)
+	return err
+}
+
 type tokenTransport struct {
 	token string
 	base  http.RoundTripper

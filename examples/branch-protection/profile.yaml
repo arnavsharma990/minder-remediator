@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 The minder-remediator Authors
+# SPDX-License-Identifier: Apache-2.0
+
+---
+version: v1
+type: profile
+name: branch-protection-hardened
+context:
+  provider: github
+repository:
+  - type: branch_protection_hardened
+    name: branch_protection_hardened
+    params:
+      branch: main
+    def:
+      required_approving_review_count: 1

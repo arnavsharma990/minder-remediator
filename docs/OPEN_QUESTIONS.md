@@ -120,15 +120,17 @@ endpoint can send the user's token anywhere.
 
 **Options.**
 
-1. Always allow (current), because rule types may target non-GitHub APIs.
+1. Always allow, because rule types may target non-GitHub APIs.
 2. Require `--allow-absolute` for absolute URLs.
 3. Allowlist hosts per provider.
 
-**My lean:** option 2 for `apply`, allow everything for `plan`. It is a one-line
-safety gate with a clear error message.
+**Resolved in the prototype:** option 2. `plan` renders every endpoint, but
+`apply` refuses a host other than `--api-base` unless `--allow-absolute` is set.
+The plan carries a warning so the user sees the mismatch before applying.
 
-**Question:** Do any existing rule types rely on absolute endpoints? If yes, we
-need option 3 rather than 2.
+**Remaining question:** Do any existing rule types rely on absolute endpoints?
+If yes, an allowlist (option 3) is a better long-term answer than a single
+global override.
 
 ### C3. How should an existing branch with no PR be handled?
 
@@ -152,8 +154,9 @@ branches?
 **Context.** `go-git` gives us a worktree, but a symlink inside the repo can
 point outside it. Writing through it could escape the clone.
 
-**My lean:** reject changes whose path resolves through a symlink, and never
-follow symlinks when expanding delete globs.
+**Resolved in the prototype:** changes whose parent path resolves through a
+symlink are rejected, delete expansion never follows symlinks, and directory
+targets are refused.
 
 **Question:** Is that consistent with how the server's current checkout
 behaves?

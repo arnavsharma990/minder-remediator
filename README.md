@@ -41,15 +41,18 @@ before a merge, or used by rule authors while they iterate on templates.
 | `plan` for `pull_request` + `minder.content` | ✅ |
 | `apply` for `pull_request` + `minder.content` | ✅ |
 | `plan`/`apply` for `pull_request` + `minder.delete` | ✅ |
+| `plan`/`apply` for `gh_branch_protection` | ✅ |
+| Plan export/import (`plan --out`, `apply --plan`) | ✅ |
+| Local web review UI (`serve`) | ✅ |
 | Minder-compatible branch naming | ✅ |
-| Path traversal protection | ✅ |
+| Path traversal and symlink protection | ✅ |
 | Idempotent PR creation | ✅ |
+| `**` delete globs and deterministic expansion | ✅ |
+| External-host REST safety gate | ✅ |
 | `minder.yq.evaluate` | ⏳ planned |
 | `minder.actions.replace_tags_with_sha` | ⏳ planned |
-| `gh_branch_protection` | ⏳ planned |
 | `issue` remediation | ⏳ planned |
 | GitLab support | ⏳ planned |
-| Local web preview | ⏳ planned |
 | Profile-level batch remediation | ⏳ planned |
 
 ## Install
@@ -65,8 +68,8 @@ Requirements: Go 1.26+.
 
 ## Quick start
 
-The `examples/` directory contains a REST remediation and two pull-request
-remediations.
+The `examples/` directory contains a REST remediation, two pull-request
+remediations, and a branch-protection remediation.
 
 ### 1. Preview a REST call
 
@@ -157,11 +160,65 @@ Without `--repo-dir`, the plan lists the delete patterns and resolves them
 against the clone at apply time. With `--repo-dir`, the plan shows the exact
 files that will be deleted.
 
+### 5. Review in the local web UI
+
+```bash
+./bin/minder-remediator serve \
+  --rule-type examples/pull-request-security-policy/rule-type.yaml \
+  --profile examples/pull-request-security-policy/profile.yaml \
+  --entity examples/pull-request-security-policy/entity.yaml \
+  --eval-result examples/pull-request-security-policy/eval-result.json
+```
+
+The command renders the plan, binds a loopback-only HTTP server, prints a
+single-use review URL, and opens it in your browser. The page shows:
+
+- the request or pull request exactly as it will be applied;
+- per-file diffs with line numbers and add/delete counts;
+- the headers, body, and a copy-paste `curl` command for REST actions;
+- warnings such as sending a token to an external host;
+- an apply button that requires an explicit confirmation.
+
+The token is exchanged for an `HttpOnly`, `SameSite=Strict` cookie and removed
+from the address bar. Plan data stays in process memory and is never sent to a
+remote service. Use `--addr 127.0.0.1:8787` to pin a port, or `--open=false` to
+skip opening the browser.
+
+### 6. Save and replay a plan
+
+```bash
+# Render once, review or attach the JSON, then apply it later.
+./bin/minder-remediator plan ... --out plan.json
+
+./bin/minder-remediator apply --plan plan.json --yes
+```
+
+Plans are credential-free and validated again before apply. This is useful in
+CI: an untrusted render step can produce the plan, and a separately authorized
+step can apply it after review.
+
+### 7. Preview a branch-protection remediation
+
+```bash
+./bin/minder-remediator plan \
+  --rule-type examples/branch-protection/rule-type.yaml \
+  --profile examples/branch-protection/profile.yaml \
+  --entity examples/branch-protection/entity.yaml \
+  --eval-result examples/branch-protection/eval-result.json
+```
+
+The plan contains a JSON merge patch rather than a full replacement request.
+At apply time the tool reads the branch's current protection settings, merges
+the patch, and writes the result back. This mirrors Minder's
+`gh_branch_protection` remediator and avoids clobbering settings the rule does
+not mention. Applying requires a token with administration permission on the
+repository.
+
 ## How it works
 
 ```text
 rule-type.yaml ─┐
-profile.yaml   ─┼─> loader ─> Renderer ─> Plan (JSON) ─> human/JSON output
+profile.yaml   ─┼─> loader ─> Renderer ─> Plan (JSON) ─> CLI / JSON / local web UI
 entity.yaml    ─┤                              │
 eval-result    ─┘                              ▼
                                           Executor
@@ -172,6 +229,10 @@ eval-result    ─┘                              ▼
                         REST request                 git clone + push
                                                      + forge PR API
 ```
+
+`Plan` is a versioned, serializable artifact. `plan --out` writes it and
+`apply --plan` reads it, so rendering and applying do not need to happen in the
+same process or with the same privileges.
 
 The core abstraction is deliberately small:
 
@@ -187,10 +248,46 @@ type Executor interface {
 }
 ```
 
-`Render` is pure. It may read `--repo-dir` to expand delete globs, but it does
-not call the network, write files, or create branches. `Apply` performs the
-side effects. This split is what makes preview possible and what the upstream
-Minder refactor should share between the server and the local tool.
+`Render` is pure. It may read `--repo-dir` to expand delete globs and build
+diffs, but it does not call the network, write files, or create branches.
+`Apply` performs the side effects. This split is what makes preview possible and
+what the upstream Minder refactor should share between the server and the local
+tool.
+
+## Local web UI
+
+`serve` is a thin wrapper around the same engine:
+
+```text
+serve ─> input + engine.Build ─> plan ─> internal/preview ─> internal/web
+                                              │                    │
+                                              ▼                    ▼
+                                     diffs, curl, host       embedded HTML/CSS/JS
+```
+
+`internal/preview` is built specifically for review. It never re-renders
+templates: it reads the already-rendered plan, redacts credentials, computes
+diffs against `--repo-dir` when available, and caps a single diff at 500 lines.
+`internal/web` embeds the UI, binds only to loopback, and applies at most once
+per process.
+
+The UI is a single static page with no external dependencies. It uses system
+fonts, a warm neutral palette with an ink-green accent, and adapts to dark mode
+and reduced-motion preferences. It is intentionally a review surface, not a
+general-purpose dashboard: one plan, one decision.
+
+### UI security properties
+
+- **Loopback only.** `--addr` is parsed and non-loopback hosts are rejected.
+- **Single-use login.** The URL token is exchanged for an `HttpOnly` cookie and
+  cannot be reused. Restart `serve` for a new link.
+- **CSRF header.** `POST /api/apply` requires `X-Minder-CSRF`, whose value is
+  generated per process and rendered into the page.
+- **Apply once.** The server refuses a second apply of the same plan.
+- **No credential exposure.** The plan contains no tokens; `Authorization` is
+  redacted in the UI and `curl` preview.
+- **Strict headers.** CSP disallows inline scripts and remote resources;
+  `X-Frame-Options: DENY`, `nosniff`, and `no-store` are set.
 
 ## Template context
 
@@ -220,15 +317,21 @@ target repository, and only for the duration of the remediation.
 
 - **Path traversal:** rendered paths must be clean, repository-relative paths.
   Absolute paths, `..`, backslashes, colons, and NUL bytes are rejected.
+- **Symlinks:** file writes and deletes refuse to traverse symlinked
+  directories, and the directory walk never follows links out of the checkout.
 - **No empty PRs:** if the rendered content already matches the repository, the
   tool skips the commit and PR.
 - **No duplicate PRs:** the tool checks for an open PR on the generated branch
   before pushing.
 - **Branch naming matches Minder:** the same rule and title produce the same
   branch name as the server, so the two do not fight over separate PRs.
-- **Delete globs** are checked for traversal and only delete files, never
-  directories.
+- **Delete globs** support `**`, are checked for traversal, expand in a stable
+  order, skip `.git`, and only delete files, never directories.
 - **REST bodies** must render to valid JSON.
+- **Absolute REST hosts** are refused at apply time unless `--allow-absolute` is
+  set, so a rule cannot silently send your token to another host.
+- **Loopback review UI** with a single-use login token, CSRF header, no-store
+  responses, and a strict Content-Security-Policy.
 
 ## Development
 
@@ -243,10 +346,15 @@ make build       # ./bin/minder-remediator
 The test suite includes:
 
 - Template rendering and size limits.
-- REST render/apply against `httptest`.
+- REST render/apply against `httptest`, including the external-host policy.
 - Pull-request render/apply against a real local bare Git remote and a fake
-  forge.
-- CLI end-to-end tests for `plan`, JSON output, `apply`, and confirmation.
+  forge, plus glob and symlink-safety tests.
+- Plan round-tripping and invalid-plan rejection.
+- CLI end-to-end tests for `plan`, JSON output, `plan --out`, `apply --plan`,
+  and confirmation.
+- Preview diff/curl generation.
+- Web UI auth, CSRF, single-use login, apply-once behavior, and security
+  headers.
 
 ## Relationship to Minder
 

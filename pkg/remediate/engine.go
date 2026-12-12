@@ -6,6 +6,7 @@ package remediate
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // Renderer turns a rule and an evaluation result into a plan. It must not
@@ -35,13 +36,32 @@ func NewEngine(renderer Renderer, executor Executor) (*Engine, error) {
 	return &Engine{renderer: renderer, executor: executor}, nil
 }
 
+// NewApplier creates an engine that can apply an already-rendered plan. It is
+// used by `apply --plan` and by the local web UI, where rendering already
+// happened in another process.
+func NewApplier(executor Executor) (*Engine, error) {
+	if executor == nil {
+		return nil, fmt.Errorf("executor is required")
+	}
+	return &Engine{executor: executor}, nil
+}
+
 // Type returns the remediation type handled by the engine.
 func (e *Engine) Type() string {
-	return e.renderer.Type()
+	if e.renderer != nil {
+		return e.renderer.Type()
+	}
+	if e.executor != nil {
+		return e.executor.Type()
+	}
+	return ""
 }
 
 // Plan renders the remediation without side effects.
 func (e *Engine) Plan(ctx context.Context, in Input) (Plan, error) {
+	if e.renderer == nil {
+		return Plan{}, fmt.Errorf("engine has no renderer; load a saved plan instead")
+	}
 	action, err := e.renderer.Render(ctx, in)
 	if err != nil {
 		return Plan{}, err
@@ -55,21 +75,37 @@ func (e *Engine) Plan(ctx context.Context, in Input) (Plan, error) {
 		entity = in.Entity.Identifier()
 	}
 	return Plan{
-		RuleType: in.RuleTypeName,
-		Rule:     in.RuleName,
-		Entity:   entity,
-		Actions:  []Action{action},
+		SchemaVersion: SchemaVersion,
+		GeneratedAt:   time.Now().UTC(),
+		RuleType:      in.RuleTypeName,
+		Rule:          in.RuleName,
+		Entity:        entity,
+		Provider:      in.Provider,
+		Actions:       []Action{action},
 	}, nil
 }
 
-// Apply executes every action in a plan.
+// Apply executes every action in a plan. Every action is validated before the
+// first side effect, so a hand-edited plan cannot execute a partially valid
+// instruction sequence.
 func (e *Engine) Apply(ctx context.Context, plan Plan) ([]Result, error) {
 	if e.executor == nil {
 		return nil, fmt.Errorf("no executor configured")
 	}
+	if err := plan.Validate(); err != nil {
+		return nil, err
+	}
 	results := make([]Result, 0, len(plan.Actions))
 	for i, action := range plan.Actions {
-		if action.Kind != KindNoop && action.Kind != Kind(e.executor.Type()) {
+		if action.Kind == KindNoop {
+			results = append(results, Result{
+				Kind:    KindNoop,
+				Summary: "Nothing to apply",
+				Skipped: true,
+			})
+			continue
+		}
+		if action.Kind != Kind(e.executor.Type()) {
 			return results, fmt.Errorf("action %d has kind %q, executor handles %q", i, action.Kind, e.executor.Type())
 		}
 		result, err := e.executor.Apply(ctx, action)

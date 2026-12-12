@@ -5,10 +5,13 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/arnavsharma990/minder-remediator/pkg/remediate"
 )
@@ -19,14 +22,32 @@ const maxResponseBytes = 64 << 10
 type Executor struct {
 	client *http.Client
 	token  string
+
+	baseURL       string
+	allowAbsolute bool
 }
 
-// NewExecutor creates a REST executor. A nil client uses http.DefaultClient.
+// NewExecutor creates a REST executor. A nil client uses a client with a
+// 30-second timeout. Absolute endpoints are allowed for backwards
+// compatibility; new callers should use NewExecutorWithPolicy.
 func NewExecutor(client *http.Client, token string) *Executor {
+	return NewExecutorWithPolicy(client, token, "", true)
+}
+
+// NewExecutorWithPolicy creates a REST executor that refuses absolute
+// endpoints outside baseURL unless allowAbsolute is true. This is the safety
+// gate used by `apply` and the local web UI so a rule cannot silently send the
+// user's token to an unrelated host.
+func NewExecutorWithPolicy(client *http.Client, token, baseURL string, allowAbsolute bool) *Executor {
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	return &Executor{client: client, token: token}
+	return &Executor{
+		client:        client,
+		token:         token,
+		baseURL:       baseURL,
+		allowAbsolute: allowAbsolute,
+	}
 }
 
 // Type implements remediate.Executor.
@@ -38,6 +59,9 @@ func (*Executor) Type() string {
 func (e *Executor) Apply(ctx context.Context, action remediate.Action) (remediate.Result, error) {
 	if action.Kind != remediate.KindREST || action.REST == nil {
 		return remediate.Result{}, fmt.Errorf("expected a rest action")
+	}
+	if err := e.checkDestination(action.REST.URL); err != nil {
+		return remediate.Result{}, err
 	}
 
 	var body io.Reader
@@ -84,6 +108,42 @@ func (e *Executor) Apply(ctx context.Context, action remediate.Action) (remediat
 	return remediate.Result{
 		Kind:    remediate.KindREST,
 		Summary: summary,
-		Details: details,
+		Details: prettyBody(details),
 	}, nil
+}
+
+func (e *Executor) checkDestination(rawURL string) error {
+	if e.allowAbsolute || e.baseURL == "" {
+		return nil
+	}
+	target, err := url.Parse(rawURL)
+	if err != nil || target.Host == "" {
+		return fmt.Errorf("invalid REST endpoint %q", rawURL)
+	}
+	base, err := url.Parse(e.baseURL)
+	if err != nil || base.Host == "" {
+		return fmt.Errorf("invalid API base URL %q", e.baseURL)
+	}
+	if !strings.EqualFold(target.Host, base.Host) {
+		return fmt.Errorf(
+			"refusing to send credentials to %s: it is not the configured API host %s (use --allow-absolute to override)",
+			target.Host, base.Host,
+		)
+	}
+	return nil
+}
+
+func prettyBody(body string) string {
+	if body == "" || !json.Valid([]byte(body)) {
+		return body
+	}
+	var value any
+	if err := json.Unmarshal([]byte(body), &value); err != nil {
+		return body
+	}
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return body
+	}
+	return string(encoded)
 }

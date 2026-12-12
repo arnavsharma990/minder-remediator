@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 The minder-remediator Authors
+# SPDX-License-Identifier: Apache-2.0
+
+---
+owner: acme
+name: demo-repo
+default_branch: main

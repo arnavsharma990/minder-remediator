@@ -182,16 +182,16 @@ implementation. Details are in [`UPSTREAM.md`](UPSTREAM.md).
 cmd/minder-remediator
         │
         ▼
-internal/cli ──────────────┐
-        │                  │
-        ▼                  ▼
-internal/input        internal/engine (factory)
-        │                  │
-        ▼                  ▼
- Minder YAML        pkg/remediate (Plan, Renderer, Executor)
-                           │
-              ┌────────────┴────────────┐
-              ▼                         ▼
+internal/cli ──────────────┬──────────────────┐
+        │                  │                  │
+        ▼                  ▼                  ▼
+internal/input        internal/engine    internal/preview
+        │                  │                  │
+        ▼                  ▼                  ▼
+ Minder YAML        pkg/remediate        internal/web
+                           │                  │
+              ┌────────────┴────────────┐     ▼
+              ▼                         ▼   embedded UI
       pkg/remediate/rest      pkg/remediate/pullrequest
               │                         │
               ▼                         ▼
@@ -200,14 +200,18 @@ internal/input        internal/engine (factory)
 
 ### Plan model
 
-`Plan` is JSON-serializable and human-renderable:
+`Plan` is a versioned, JSON-serializable artifact:
 
 ```go
 type Plan struct {
-    RuleType string
-    Rule     string
-    Entity   string
-    Actions  []Action
+    SchemaVersion string
+    GeneratedAt   time.Time
+    RuleType      string
+    Rule          string
+    Entity        string
+    Provider      string
+    Actions       []Action
+    Warnings      []string
 }
 
 type Action struct {
@@ -223,9 +227,14 @@ type Action struct {
 contains the owner/repo, clone URL, base/head branch, title, body, file changes,
 and any delete patterns that are resolved at apply time.
 
+Plans contain no credentials. `plan --out` writes one, `apply --plan` reads and
+revalidates one, and `serve` serves one from memory. This is the interoperability
+point between an untrusted render step and an authorized apply step.
+
 ### Render/apply contract
 
-- `Render` must be pure: no network, no writes, no Git.
+- `Render` must be pure: no network, no writes, no Git. It may read `--repo-dir`
+  to expand delete patterns and compute previews.
 - `Render` must reject unsafe or ambiguous plans:
   - invalid JSON body;
   - unsafe paths;
@@ -233,6 +242,8 @@ and any delete patterns that are resolved at apply time.
   - empty PR;
   - unsupported method;
   - duplicate paths.
+- `Plan.Validate` re-checks all of the above before the first side effect, so a
+  hand-edited plan cannot execute a partially valid instruction sequence.
 - `Apply` must be idempotent where possible:
   - existing open PR -> return it;
   - no file diff -> skip;
@@ -250,19 +261,25 @@ and any delete patterns that are resolved at apply time.
 
 ### REST
 
-- Absolute endpoints are allowed because rule types may target non-GitHub APIs.
 - Relative endpoints are joined to `--api-base`.
+- Absolute endpoints are rendered for preview, but apply refuses to send
+  credentials to a host other than `--api-base` unless `--allow-absolute` is
+  set. The plan carries a warning so the user sees this before applying.
 - Only `http` and `https` schemes are accepted.
 - Bodies must be valid JSON.
 - Headers cannot contain newlines.
-- Redirects follow Go's default policy; a future version should consider
-  disabling cross-host redirects for credential-bearing requests.
+- Requests use a 30-second timeout. Redirects follow Go's default policy; a
+  future version should consider disabling cross-host redirects for
+  credential-bearing requests.
 
 ### Pull requests
 
 - Paths must be clean repository-relative paths. Absolute paths, `..`,
   backslashes, colons, and NUL bytes are rejected.
-- Delete globs cannot escape the repository; directories are skipped.
+- Delete globs support `**`, cannot escape the repository, skip `.git`, expand
+  deterministically, and only delete files.
+- File writes and deletes refuse to traverse symlinked parent directories. The
+  directory walk does not follow symlinks.
 - The tool creates a dedicated `minder_*` branch. If a PR already exists for
   that branch, it does not create a second one.
 - The clone is temporary and removed after apply. The tool does not retain a
@@ -275,16 +292,40 @@ and any delete patterns that are resolved at apply time.
 - A future version should consider a stricter function allowlist and optional
   template sandboxing.
 
+### Local review UI
+
+The `serve` command is a thin adapter around the same plan:
+
+- `internal/preview` turns a plan into a review model. It redacts
+  `Authorization`, builds a safe `curl` command, computes unified line diffs
+  against `--repo-dir` when it is available, and caps a single diff at 500 lines.
+- `internal/web` embeds a dependency-free HTML/CSS/JS page. It binds only to
+  loopback, exchanges a single-use URL token for an `HttpOnly`,
+  `SameSite=Strict` cookie, and generates a per-process CSRF token.
+- `POST /api/apply` requires both the session cookie and the CSRF header, and
+  refuses a second apply. The plan stays in process memory.
+- Responses set a strict Content-Security-Policy, `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+  `Cache-Control: no-store`.
+
+The UI is a review surface, not a dashboard: one plan, one decision. It adds no
+runtime dependencies and works offline.
+
 ### Open security questions
 
-- Should `apply` refuse absolute REST endpoints unless `--allow-absolute` is
-  set?
 - Should the tool support GitHub App installation tokens (short-lived) in
   addition to PATs?
 - Should branch updates force-push an existing Minder branch, or stop and ask
   the user to delete it?
-- How should the tool handle symlinks in a repository that point outside the
-  worktree?
+- Should REST requests disable cross-host redirects when credentials are
+  attached?
+
+Resolved:
+
+- `apply` refuses absolute REST endpoints outside `--api-base` unless
+  `--allow-absolute` is set.
+- Symlinked parent directories are rejected for writes and deletes, and the
+  delete walk does not follow links.
 
 ## 7. Failure modes and idempotency
 
@@ -316,6 +357,9 @@ The prototype deliberately matches Minder where it matters:
   endpoint 1024, body 5120, path 200, content 5120).
 - `minder.content` rejects non-`replace` actions.
 - `minder.delete` accepts only glob patterns.
+- `gh_branch_protection` renders a merge patch and, at apply time, merges it
+  into the current protection settings before sending the update, matching the
+  server remediator's read-merge-write behavior.
 
 Known differences:
 
@@ -324,18 +368,23 @@ Known differences:
   differ.
 - The prototype does not implement remediation metadata storage or server-side
   cool-off logic. Those belong to the server adapter.
-- The prototype does not implement `yq`, `replace_tags_with_sha`,
-  `gh_branch_protection`, or `issue`.
+- The prototype does not implement `yq`, `replace_tags_with_sha`, or `issue`.
 
 ## 9. Testing strategy
 
 - **Unit tests** for template limits, REST rendering, path safety, delete glob
   expansion, branch naming, and input parsing.
-- **HTTP tests** with `httptest` for REST apply, including auth headers and error
-  bodies.
+- **HTTP tests** with `httptest` for REST apply, including auth headers, error
+  bodies, and the external-host policy.
 - **Git integration tests** with a real local bare remote: clone, branch,
   commit, push, and verify the resulting tree.
-- **CLI tests** for `plan` (text and JSON), `apply`, and confirmation.
+- **CLI tests** for `plan` (text and JSON), `plan --out`, `apply --plan`, and
+  confirmation.
+- **Plan tests** for JSON round-tripping and rejection of traversal in a
+  hand-edited plan.
+- **Preview tests** for diffs, curl generation, and host annotation.
+- **Web tests** for single-use login, CSRF, apply-once, loopback binding, and
+  security headers.
 - **Race tests** (`go test -race ./...`).
 - **Lint** (`golangci-lint run ./...`).
 
@@ -344,8 +393,6 @@ Future tests:
 - Golden plans shared between the server and the local tool.
 - A GitHub API contract test with a recorded fixture.
 - A GitLab forge test.
-- A web preview test that asserts the apply endpoint requires the one-time
-  token.
 
 ## 10. Twelve-week plan
 

@@ -89,6 +89,27 @@ func TestBuildPullRequestWithForge(t *testing.T) {
 	assert.Equal(t, pullrequest.Type, eng.Type())
 }
 
+func TestBuildBranchProtection(t *testing.T) {
+	t.Parallel()
+
+	rt := &minderv1.RuleType{
+		Name: "branch_protection_hardened",
+		Def: &minderv1.RuleType_Definition{
+			InEntity: "repository",
+			Remediate: &minderv1.RuleType_Definition_Remediate{
+				Type: "gh_branch_protection",
+				GhBranchProtection: &minderv1.RuleType_Definition_Remediate_GhBranchProtectionType{
+					Patch: `{"enforce_admins":true}`,
+				},
+			},
+		},
+	}
+
+	eng, err := engine.Build(rt, engine.Options{})
+	require.NoError(t, err)
+	assert.Equal(t, "gh_branch_protection", eng.Type())
+}
+
 func TestBuildErrors(t *testing.T) {
 	t.Parallel()
 

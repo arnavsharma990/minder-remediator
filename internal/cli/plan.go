@@ -4,7 +4,11 @@
 package cli
 
 import (
+	"fmt"
+
 	"github.com/spf13/cobra"
+
+	"github.com/arnavsharma990/minder-remediator/internal/input"
 )
 
 func newPlanCommand() *cobra.Command {
@@ -27,7 +31,18 @@ func newPlanCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printPlan(cmd.OutOrStdout(), plan, opts.format)
+			if opts.outPath != "" {
+				if err := input.SavePlan(opts.outPath, plan); err != nil {
+					return err
+				}
+			}
+			if err := printPlan(cmd.OutOrStdout(), plan, opts.format); err != nil {
+				return err
+			}
+			if opts.outPath != "" && opts.format != "json" {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Plan written to %s\n", opts.outPath)
+			}
+			return nil
 		},
 	}
 	opts.bind(cmd, false)

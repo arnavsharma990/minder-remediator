@@ -9,13 +9,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/arnavsharma990/minder-remediator/internal/cli"
+	"github.com/arnavsharma990/minder-remediator/internal/input"
 	"github.com/arnavsharma990/minder-remediator/pkg/remediate"
 )
 
@@ -110,6 +113,75 @@ func TestApplyCommandREST(t *testing.T) {
 	assert.Equal(t, "/repos/stacklok/demo-repo-go", got.path)
 	assert.Equal(t, "Bearer test-token", got.auth)
 	assert.JSONEq(t, `{"security_and_analysis":{"secret_scanning":{"status":"enabled"}}}`, got.body)
+}
+
+func TestPlanCommandWritesFile(t *testing.T) {
+	t.Parallel()
+
+	out := &bytes.Buffer{}
+	planPath := filepath.Join(t.TempDir(), "plan.json")
+	root := cli.NewRootCommand()
+	root.SetOut(out)
+	root.SetErr(out)
+	root.SetArgs([]string{
+		"plan",
+		"--rule-type", filepath.Join(examplesDir, "rest-secret-scanning", "rule-type.yaml"),
+		"--profile", filepath.Join(examplesDir, "rest-secret-scanning", "profile.yaml"),
+		"--entity", filepath.Join(examplesDir, "rest-secret-scanning", "entity.yaml"),
+		"--eval-result", filepath.Join(examplesDir, "rest-secret-scanning", "eval-result.json"),
+		"--out", planPath,
+	})
+
+	require.NoError(t, root.Execute())
+	data, err := os.ReadFile(planPath)
+	require.NoError(t, err)
+	var plan remediate.Plan
+	require.NoError(t, json.Unmarshal(data, &plan))
+	require.Len(t, plan.Actions, 1)
+	assert.Equal(t, remediate.KindREST, plan.Actions[0].Kind)
+}
+
+func TestApplyCommandFromPlanFile(t *testing.T) {
+	t.Parallel()
+
+	requests := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	planPath := filepath.Join(t.TempDir(), "plan.json")
+	require.NoError(t, input.SavePlan(planPath, remediate.Plan{
+		SchemaVersion: remediate.SchemaVersion,
+		GeneratedAt:   time.Now(),
+		RuleType:      "secret_scanning",
+		Entity:        "acme/demo",
+		Actions: []remediate.Action{{
+			Kind:    remediate.KindREST,
+			Summary: "PATCH " + server.URL + "/repos/acme/demo",
+			REST: &remediate.RESTAction{
+				Method: http.MethodPatch,
+				URL:    server.URL + "/repos/acme/demo",
+				Body:   `{"enabled":true}`,
+			},
+		}},
+	}))
+
+	out := &bytes.Buffer{}
+	root := cli.NewRootCommand()
+	root.SetOut(out)
+	root.SetErr(out)
+	root.SetArgs([]string{
+		"apply", "--yes",
+		"--plan", planPath,
+		"--api-base", server.URL,
+		"--token", "test-token",
+	})
+
+	require.NoError(t, root.Execute())
+	assert.Contains(t, out.String(), "[ok]")
+	assert.Equal(t, "/repos/acme/demo", <-requests)
 }
 
 func TestApplyCommandRequiresConfirmation(t *testing.T) {

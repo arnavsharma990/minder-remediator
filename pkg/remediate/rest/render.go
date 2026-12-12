@@ -69,6 +69,15 @@ func (r *Renderer) Render(ctx context.Context, in remediate.Input) (remediate.Ac
 		return remediate.Action{}, err
 	}
 	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		// Minder treats an empty method as "this evaluation output has
+		// nothing to remediate", rather than sending an unintended GET.
+		return remediate.Action{
+			Kind:     remediate.KindNoop,
+			Summary:  "Nothing to remediate: the REST method template rendered empty",
+			Warnings: []string{"no HTTP request will be sent"},
+		}, nil
+	}
 	if !validMethod(method) {
 		return remediate.Action{}, fmt.Errorf("unsupported HTTP method %q", method)
 	}
@@ -103,6 +112,7 @@ func (r *Renderer) Render(ctx context.Context, in remediate.Input) (remediate.Ac
 	}
 	addGitHubDefaults(target, headers)
 
+	warnings := absoluteHostWarning(target, r.baseURL)
 	return remediate.Action{
 		Kind:    remediate.KindREST,
 		Summary: fmt.Sprintf("%s %s", method, target),
@@ -112,6 +122,7 @@ func (r *Renderer) Render(ctx context.Context, in remediate.Input) (remediate.Ac
 			Headers: headers,
 			Body:    body,
 		},
+		Warnings: warnings,
 	}, nil
 }
 
@@ -187,5 +198,25 @@ func addGitHubDefaults(target string, headers map[string]string) {
 	}
 	if _, ok := headers["User-Agent"]; !ok {
 		headers["User-Agent"] = "minder-remediator"
+	}
+}
+
+// absoluteHostWarning explains when a rule sends the user's token to a host
+// other than the configured API base. The executor enforces the actual gate;
+// the warning makes the plan honest before the user clicks Apply.
+func absoluteHostWarning(target, baseURL string) []string {
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return nil
+	}
+	base, err := url.Parse(baseURL)
+	if err != nil || base.Host == "" {
+		return nil
+	}
+	if strings.EqualFold(parsed.Host, base.Host) {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("this request targets %s, not the configured API host %s", parsed.Host, base.Host),
 	}
 }

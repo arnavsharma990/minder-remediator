@@ -217,11 +217,16 @@ func LoadEvalResult(path string) (any, error) {
 	}
 
 	if m, ok := value.(map[string]any); ok {
-		if output, ok := m["output"]; ok {
-			return output, nil
+		for _, key := range []string{"output", "eval_result_output", "eval_result", "evaluation_result"} {
+			if output, ok := m[key]; ok {
+				return output, nil
+			}
 		}
-		if output, ok := m["eval_result_output"]; ok {
-			return output, nil
+		// Minder's evaluation history API nests the output under result.
+		if result, ok := m["result"].(map[string]any); ok {
+			if output, ok := result["output"]; ok {
+				return output, nil
+			}
 		}
 	}
 	return value, nil

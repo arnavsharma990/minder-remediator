@@ -34,6 +34,9 @@ func (e *Entity) Identifier() string {
 type Input struct {
 	RuleTypeName string
 	RuleName     string
+	// Provider is the forge or API the remediation targets, for example
+	// "github". It is informational and is shown in the plan and web UI.
+	Provider string
 
 	// RuleDef is the profile rule's `def` block. Minder exposes it to
 	// templates as `.Profile`.

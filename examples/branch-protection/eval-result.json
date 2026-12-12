@@ -1,0 +1,7 @@
+{
+  "output": {
+    "enforce_admins": {
+      "enabled": false
+    }
+  }
+}

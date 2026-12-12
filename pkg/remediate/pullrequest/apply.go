@@ -245,6 +245,9 @@ func applyChange(wt *git.Worktree, dir string, change remediate.FileChange) (boo
 	if err != nil {
 		return false, err
 	}
+	if err := checkSymlinkParents(dir, cleanPath, change.Delete); err != nil {
+		return false, err
+	}
 	fullPath := filepath.Join(dir, filepath.FromSlash(cleanPath))
 	rel, err := filepath.Rel(dir, fullPath)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -252,11 +255,15 @@ func applyChange(wt *git.Worktree, dir string, change remediate.FileChange) (boo
 	}
 
 	if change.Delete {
-		if _, err := os.Stat(fullPath); err != nil {
+		info, err := os.Lstat(fullPath)
+		if err != nil {
 			if os.IsNotExist(err) {
 				return false, nil
 			}
 			return false, fmt.Errorf("cannot stat %s: %w", cleanPath, err)
+		}
+		if info.IsDir() {
+			return false, fmt.Errorf("refusing to delete directory %q; minder.delete only removes files", cleanPath)
 		}
 		if _, err := wt.Remove(cleanPath); err != nil {
 			return false, fmt.Errorf("cannot delete %s: %w", cleanPath, err)
@@ -286,6 +293,34 @@ func applyChange(wt *git.Worktree, dir string, change remediate.FileChange) (boo
 		return false, fmt.Errorf("cannot stage %s: %w", cleanPath, err)
 	}
 	return true, nil
+}
+
+func checkSymlinkParents(root, relPath string, allowFinalLink bool) error {
+	parts := strings.Split(filepath.ToSlash(relPath), "/")
+	current := root
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			if os.IsNotExist(err) {
+				// Nothing below a missing component can be a link.
+				return nil
+			}
+			return fmt.Errorf("cannot inspect %s: %w", relPath, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if allowFinalLink && i == len(parts)-1 {
+			// Deleting a link removes the link itself, not its target.
+			return nil
+		}
+		return fmt.Errorf("refusing to follow symbolic link at %q", strings.Join(parts[:i+1], "/"))
+	}
+	return nil
 }
 
 func modeToOS(mode string) (os.FileMode, error) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -264,38 +265,101 @@ func expandDeletePatterns(repoDir string, patterns []string) ([]remediate.FileCh
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve repo directory: %w", err)
 	}
+	info, err := os.Stat(repoDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot stat repo directory: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("repo directory %q is not a directory", repoDir)
+	}
 
 	seen := map[string]struct{}{}
 	changes := make([]remediate.FileChange, 0)
-	for _, pattern := range patterns {
-		matches, err := filepath.Glob(filepath.Join(repoDir, filepath.FromSlash(pattern)))
+	// WalkDir does not follow symlinked directories, so a link inside the
+	// checkout cannot pull the expansion outside the repository.
+	err = filepath.WalkDir(repoDir, func(fullPath string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if fullPath == repoDir {
+			return nil
+		}
+		rel, err := filepath.Rel(repoDir, fullPath)
 		if err != nil {
-			return nil, fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+			return fmt.Errorf("cannot relativize %s: %w", fullPath, err)
 		}
-		for _, match := range matches {
-			info, err := os.Stat(match)
-			if err != nil {
-				return nil, fmt.Errorf("cannot stat %s: %w", match, err)
+		rel = filepath.ToSlash(rel)
+		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+			if entry.IsDir() {
+				return filepath.SkipDir
 			}
-			if info.IsDir() {
-				continue
-			}
-			rel, err := filepath.Rel(repoDir, match)
-			if err != nil {
-				return nil, fmt.Errorf("cannot relativize %s: %w", match, err)
-			}
-			rel = filepath.ToSlash(rel)
-			if rel == ".." || strings.HasPrefix(rel, "../") {
-				return nil, fmt.Errorf("pattern %q matched a path outside the repository", pattern)
-			}
-			if _, ok := seen[rel]; ok {
-				continue
-			}
-			seen[rel] = struct{}{}
-			changes = append(changes, remediate.FileChange{Path: rel, Delete: true})
+			return nil
 		}
+		if entry.IsDir() {
+			return nil
+		}
+
+		matched := false
+		for _, pattern := range patterns {
+			if matchGlob(pattern, rel) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil
+		}
+		if _, ok := seen[rel]; ok {
+			return nil
+		}
+		seen[rel] = struct{}{}
+		changes = append(changes, remediate.FileChange{Path: rel, Delete: true})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot expand delete patterns: %w", err)
 	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes, nil
+}
+
+// matchGlob implements the subset of glob semantics Minder uses for
+// `minder.delete`: `*` and `?` within a path segment, character classes, and
+// `**` across segments. It is intentionally implemented on slash-separated
+// repository paths so it cannot be confused by a platform separator.
+func matchGlob(pattern, rel string) bool {
+	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	relParts := strings.Split(strings.Trim(rel, "/"), "/")
+	return matchGlobParts(patternParts, relParts)
+}
+
+func matchGlobParts(pattern, name []string) bool {
+	if len(pattern) == 0 {
+		return len(name) == 0
+	}
+	if pattern[0] == "**" {
+		if matchGlobParts(pattern[1:], name) {
+			return true
+		}
+		if len(name) == 0 {
+			return false
+		}
+		return matchGlobParts(pattern, name[1:])
+	}
+	if len(name) == 0 {
+		return false
+	}
+	ok, err := path.Match(segmentForMatch(pattern[0]), name[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlobParts(pattern[1:], name[1:])
+}
+
+// segmentForMatch accepts the common `[!abc]` negation form in addition to
+// Go's `[^abc]` spelling.
+func segmentForMatch(segment string) string {
+	return strings.ReplaceAll(segment, "[!", "[^")
 }
 
 // BranchName matches Minder's branch naming so the local tool updates the same
@@ -350,6 +414,14 @@ func safeGlobPattern(p string) error {
 	clean := path.Clean(p)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("pattern %q escapes the repository", p)
+	}
+	for _, segment := range strings.Split(clean, "/") {
+		if segment == "**" {
+			continue
+		}
+		if _, err := path.Match(segmentForMatch(segment), ""); err != nil {
+			return fmt.Errorf("pattern %q is not a valid glob: %w", p, err)
+		}
 	}
 	return nil
 }
